@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, ReactNode, useEffect, useCallback } from 'react';
+import { createContext, useContext, useState, ReactNode, useEffect, useCallback, useRef } from 'react';
 import { projectId } from '../../../utils/supabase/info';
 import { supabase } from '../../../utils/supabase/client';
 
@@ -37,6 +37,12 @@ export interface UserPreferences {
   units: 'metric' | 'imperial';
   selectedCountry?: string;
   selectedLanguage?: string;
+  appSettings?: Record<string, unknown>;
+}
+
+export interface SavePreferencesResult {
+  ok: boolean;
+  error?: string;
 }
 
 interface AuthContextType {
@@ -50,7 +56,7 @@ interface AuthContextType {
   loginWithGoogle: () => Promise<void>;
   logout: () => Promise<void>;
   register: (email: string, password: string, name: string) => Promise<void>;
-  updatePreferences: (preferences: Partial<UserPreferences>) => void;
+  updatePreferences: (preferences: Partial<UserPreferences>) => Promise<SavePreferencesResult>;
   saveRouteToHistory: (route: RouteRecord) => Promise<void>;
   getRouteHistory: () => Promise<RouteRecord[]>;
   saveFavorite: (favorite: FavoriteRecord) => Promise<FavoriteRecord>;
@@ -126,7 +132,13 @@ function serializeLocalUser(user: User) {
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
+  const userRef = useRef<User | null>(null);
+  const prefsSaveQueueRef = useRef<Promise<SavePreferencesResult>>(Promise.resolve({ ok: true }));
   const isGuest = user?.id.startsWith('guest_') ?? false;
+
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
 
   // Load persisted session on mount
   useEffect(() => {
@@ -180,6 +192,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const persistUser = (u: User) => {
+    userRef.current = u;
     setUser(u);
     localStorage.setItem('anakabo_user', serializeLocalUser(u));
   };
@@ -267,26 +280,54 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     throw new Error('Compte créé. Consultez votre courriel pour confirmer votre adresse.');
   };
 
-  const updatePreferences = useCallback((preferences: Partial<UserPreferences>) => {
-    if (!user) return;
+  const updatePreferences = useCallback((preferences: Partial<UserPreferences>): Promise<SavePreferencesResult> => {
+    const currentUser = userRef.current;
+    if (!currentUser) {
+      return Promise.resolve({ ok: false, error: 'Utilisateur non initialisé' });
+    }
     const updated: User = {
-      ...user,
-      preferences: { ...user.preferences, ...preferences },
+      ...currentUser,
+      preferences: { ...currentUser.preferences, ...preferences },
     };
     persistUser(updated);
 
-    // Save to Supabase in background if authenticated
-    if (user.accessToken) {
-      fetch(`${SERVER}/preferences`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${user.accessToken}`,
-        },
-        body: JSON.stringify(updated.preferences),
-      }).catch(err => console.log(`Failed to save preferences to Supabase: ${err}`));
+    if (!updated.accessToken) {
+      return Promise.resolve({ ok: true });
     }
-  }, [user]);
+
+    const task = prefsSaveQueueRef.current.then(async (): Promise<SavePreferencesResult> => {
+      const latestUser = userRef.current ?? updated;
+      const token = latestUser.accessToken;
+      if (!token) return { ok: true };
+      try {
+        const response = await fetch(`${SERVER}/preferences`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(latestUser.preferences),
+        });
+        if (!response.ok) {
+          let message = `HTTP ${response.status}`;
+          try {
+            const body = await response.json();
+            if (body?.error) message = String(body.error);
+          } catch { /* ignore non-JSON error body */ }
+          console.error(`Failed to save preferences to Supabase: ${message}`);
+          return { ok: false, error: message };
+        }
+        return { ok: true };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        console.error(`Failed to save preferences to Supabase: ${message}`);
+        return { ok: false, error: message };
+      }
+    });
+
+    prefsSaveQueueRef.current = task.catch(() => ({ ok: false, error: 'Erreur réseau' }));
+    return task;
+  }, []);
 
   const saveRouteToHistory = useCallback(async (route: RouteRecord) => {
     const historyKey = `anakabo_route_history:${user?.id ?? 'guest'}`;

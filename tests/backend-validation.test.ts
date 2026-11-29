@@ -26,6 +26,41 @@ test('cleanPreferences rejects malformed values', () => {
   assert.equal(cleanPreferences({ avoidTolls: 'yes' }), null);
   assert.equal(cleanPreferences({ theme: 'midnight' }), null);
   assert.equal(cleanPreferences({ preferredModes: ['teleportation'] }), null);
+  assert.equal(cleanPreferences({ appSettings: ['not-an-object'] }), null);
+  assert.equal(cleanPreferences({ appSettings: { mapAlerts: { accidents: { show: 'yes', alert: true } } } }), null);
+});
+
+test('cleanPreferences accepts structured appSettings', () => {
+  assert.deepEqual(
+    cleanPreferences({
+      selectedLanguage: 'fr',
+      voiceGuidance: true,
+      units: 'metric',
+      appSettings: {
+        preventAutoLock: false,
+        guidanceVolume: 80,
+        darkMode: 'night',
+        enabledTransportModes: ['car', 'bike'],
+        mapAlerts: {
+          accidents: { show: true, alert: false },
+        },
+      },
+    }),
+    {
+      selectedLanguage: 'fr',
+      voiceGuidance: true,
+      units: 'metric',
+      appSettings: {
+        preventAutoLock: false,
+        guidanceVolume: 80,
+        darkMode: 'night',
+        enabledTransportModes: ['car', 'bike'],
+        mapAlerts: {
+          accidents: { show: true, alert: false },
+        },
+      },
+    },
+  );
 });
 
 test('cleanRoute normalizes a valid route', () => {

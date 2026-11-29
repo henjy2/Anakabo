@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { useAuth, type FavoriteRecord, type RouteRecord } from '../contexts/AuthContext';
 import { ALL_VOICE_LANGUAGES } from '../utils/voiceLanguages';
@@ -339,22 +339,25 @@ export function SettingsScreen({ onClose }: SettingsScreenProps) {
   const [section, setSection] = useState<string | null>(null);
   const [draftLanguage, setDraftLanguage] = useState(language);
   const [draftVoiceEnabled, setDraftVoiceEnabled] = useState(isVoiceEnabled);
-  const [settings, setSettings] = useState<SettingsState>(() => {
+  const buildInitialSettings = (): SettingsState => {
     try {
       const saved = localStorage.getItem('anakabo-settings');
-      if (saved) {
-        const parsed = JSON.parse(saved) as Partial<SettingsState>;
-        return {
-          ...DEFAULT_SETTINGS,
-          ...parsed,
-          mapAlerts: { ...makeDefaultAlerts(), ...(parsed.mapAlerts ?? {}) },
-          radarSubTypes: { ...makeDefaultRadarSubTypes(), ...(parsed.radarSubTypes ?? {}) },
-          alertTypes: { ...makeDefaultAlerts(), ...(parsed.alertTypes ?? {}) },
-        };
-      }
+      const localParsed = saved ? (JSON.parse(saved) as Partial<SettingsState>) : {};
+      const remoteParsed = (user?.preferences?.appSettings ?? {}) as Partial<SettingsState>;
+      const merged = { ...localParsed, ...remoteParsed };
+      return {
+        ...DEFAULT_SETTINGS,
+        ...merged,
+        mapAlerts: { ...makeDefaultAlerts(), ...(merged.mapAlerts ?? {}) },
+        radarSubTypes: { ...makeDefaultRadarSubTypes(), ...(merged.radarSubTypes ?? {}) },
+        alertTypes: { ...makeDefaultAlerts(), ...(merged.alertTypes ?? {}) },
+      };
     } catch { /* ignore */ }
     return DEFAULT_SETTINGS;
-  });
+  };
+  const [settings, setSettings] = useState<SettingsState>(buildInitialSettings);
+  const settingsRef = useRef<SettingsState>(settings);
+  settingsRef.current = settings;
   const [expandedRadarMap, setExpandedRadarMap] = useState(false);
   const [expandedRadarAlert, setExpandedRadarAlert] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -385,18 +388,33 @@ export function SettingsScreen({ onClose }: SettingsScreenProps) {
       .finally(() => setHistoryLoading(false));
   }, [section, getRouteHistory, getFavorites]);
 
-  const saveSettings = () => {
+  const syncPreferences = async (
+    nextSettings: SettingsState,
+    nextLanguage: string,
+    nextVoiceEnabled: boolean,
+  ) => {
     try {
-      localStorage.setItem('anakabo-settings', JSON.stringify(settings));
+      localStorage.setItem('anakabo-settings', JSON.stringify(nextSettings));
     } catch { /* ignore */ }
+    const result = await updatePreferences({
+      selectedLanguage: nextLanguage,
+      voiceGuidance: nextVoiceEnabled,
+      units: nextSettings.distanceUnit === 'km' ? 'metric' : 'imperial',
+      appSettings: nextSettings as unknown as Record<string, unknown>,
+    });
+    if (!result.ok) {
+      setToast(`Erreur de synchronisation : ${result.error ?? 'échec réseau'}`);
+    }
+    return result;
+  };
+
+  const saveSettings = async () => {
     setLanguage(draftLanguage);
     setVoiceEnabled(draftVoiceEnabled);
-    updatePreferences({
-      selectedLanguage: draftLanguage,
-      voiceGuidance: draftVoiceEnabled,
-      units: settings.distanceUnit === 'km' ? 'metric' : 'imperial',
-    });
-    setToast('Paramètres enregistrés');
+    const result = await syncPreferences(settingsRef.current, draftLanguage, draftVoiceEnabled);
+    if (result.ok) {
+      setToast('Paramètres enregistrés');
+    }
   };
 
   const shareApp = async () => {
@@ -415,14 +433,21 @@ export function SettingsScreen({ onClose }: SettingsScreenProps) {
 
   // ── State helpers ────────────────────────────────────────────────────────────
 
+  const commitSettings = (updater: (previous: SettingsState) => SettingsState) => {
+    const next = updater(settingsRef.current);
+    settingsRef.current = next;
+    setSettings(next);
+    void syncPreferences(next, draftLanguage, draftVoiceEnabled);
+  };
+
   const set = <K extends keyof SettingsState>(key: K, value: SettingsState[K]) =>
-    setSettings(p => ({ ...p, [key]: value }));
+    commitSettings(p => ({ ...p, [key]: value }));
 
   const tog = (key: keyof SettingsState) =>
-    setSettings(p => ({ ...p, [key]: !(p[key] as boolean) }));
+    commitSettings(p => ({ ...p, [key]: !(p[key] as boolean) }));
 
   const togMapAlert = (k: string, f: 'show' | 'alert') =>
-    setSettings(p => ({
+    commitSettings(p => ({
       ...p,
       mapAlerts: {
         ...p.mapAlerts,
@@ -431,7 +456,7 @@ export function SettingsScreen({ onClose }: SettingsScreenProps) {
     }));
 
   const togRadarSub = (k: string, f: 'show' | 'alert') =>
-    setSettings(p => ({
+    commitSettings(p => ({
       ...p,
       radarSubTypes: {
         ...p.radarSubTypes,
@@ -440,7 +465,7 @@ export function SettingsScreen({ onClose }: SettingsScreenProps) {
     }));
 
   const togAlertType = (k: string, f: 'show' | 'alert') =>
-    setSettings(p => ({
+    commitSettings(p => ({
       ...p,
       alertTypes: {
         ...p.alertTypes,
@@ -449,7 +474,7 @@ export function SettingsScreen({ onClose }: SettingsScreenProps) {
     }));
 
   const togFuel = (fuel: string) =>
-    setSettings(p => ({
+    commitSettings(p => ({
       ...p,
       preferredFuels: p.preferredFuels.includes(fuel)
         ? p.preferredFuels.filter(f => f !== fuel)
@@ -457,12 +482,25 @@ export function SettingsScreen({ onClose }: SettingsScreenProps) {
     }));
 
   const toggleListValue = (key: 'enabledTransportModes' | 'nearbyCategories', value: string) =>
-    setSettings(previous => ({
+    commitSettings(previous => ({
       ...previous,
       [key]: previous[key].includes(value)
         ? previous[key].filter(item => item !== value)
         : [...previous[key], value],
     }));
+
+  const selectLanguage = (code: string) => {
+    setDraftLanguage(code);
+    setLanguage(code);
+    void syncPreferences(settingsRef.current, code, draftVoiceEnabled);
+  };
+
+  const toggleVoiceGuidance = () => {
+    const next = !draftVoiceEnabled;
+    setDraftVoiceEnabled(next);
+    setVoiceEnabled(next);
+    void syncPreferences(settingsRef.current, draftLanguage, next);
+  };
 
   // ── Categories ───────────────────────────────────────────────────────────────
 
@@ -555,7 +593,7 @@ export function SettingsScreen({ onClose }: SettingsScreenProps) {
         <SectionHeader>Langue de l’application</SectionHeader>
         {haitianCreole && (
           <button
-            onClick={() => setDraftLanguage(haitianCreole.code)}
+            onClick={() => selectLanguage(haitianCreole.code)}
             style={{
               width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between',
               padding: '13px 16px', backgroundColor: draftLanguage === 'ht' ? '#EFF6FF' : '#fff',
@@ -576,7 +614,7 @@ export function SettingsScreen({ onClose }: SettingsScreenProps) {
         {sortedLangs.map(l => (
           <div
             key={l.code}
-            onClick={() => setDraftLanguage(l.code)}
+            onClick={() => selectLanguage(l.code)}
             style={{
               display: 'flex', alignItems: 'center', justifyContent: 'space-between',
               padding: '10px 16px', backgroundColor: '#fff',
@@ -766,7 +804,7 @@ export function SettingsScreen({ onClose }: SettingsScreenProps) {
       <SettingRow
         label="Activer le guidage vocal"
         description="La langue et les options vocales seront appliquées après enregistrement."
-        right={<Toggle checked={draftVoiceEnabled} onChange={() => setDraftVoiceEnabled(value => !value)} />}
+        right={<Toggle checked={draftVoiceEnabled} onChange={toggleVoiceGuidance} />}
       />
 
       <SectionHeader>Voix actuelle</SectionHeader>

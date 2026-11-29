@@ -9,8 +9,48 @@ const PREFERENCE_KEYS = new Set([
   "avoidDifficultIntersections", "avoidFerries", "preferredModes",
   "voiceGuidance", "trafficAlerts", "accidentAlerts", "constructionAlerts",
   "policeAlerts", "speedCameraAlerts", "theme", "units", "selectedCountry",
-  "selectedLanguage",
+  "selectedLanguage", "appSettings",
 ]);
+
+function isValidAlertRecord(value: unknown): boolean {
+  if (!isPlainObject(value)) return false;
+  const entries = Object.entries(value);
+  if (entries.length > 50) return false;
+  return entries.every(([, item]) =>
+    isPlainObject(item)
+    && typeof item.show === "boolean"
+    && typeof item.alert === "boolean"
+  );
+}
+
+function cleanAppSettings(value: unknown): Record<string, unknown> | null {
+  if (!isPlainObject(value)) return null;
+  const entries = Object.entries(value);
+  if (entries.length > 80) return null;
+  const clean: Record<string, unknown> = {};
+
+  for (const [key, entry] of entries) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
+    if (typeof entry === "boolean") {
+      clean[key] = entry;
+    } else if (typeof entry === "number" && Number.isFinite(entry)) {
+      clean[key] = entry;
+    } else if (typeof entry === "string" && entry.length <= 200) {
+      clean[key] = entry;
+    } else if (
+      Array.isArray(entry)
+      && entry.length <= 30
+      && entry.every((item) => typeof item === "string" && item.length <= 80)
+    ) {
+      clean[key] = entry;
+    } else if (isValidAlertRecord(entry)) {
+      clean[key] = entry;
+    } else {
+      return null;
+    }
+  }
+  return clean;
+}
 
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -39,6 +79,12 @@ export function cleanPreferences(value: unknown): Record<string, unknown> | null
       && (!Array.isArray(entry) || entry.length > 15
         || entry.some((mode) => typeof mode !== "string" || !ROUTE_MODES.has(mode)))
     ) return null;
+    if (key === "appSettings") {
+      const cleaned = cleanAppSettings(entry);
+      if (!cleaned) return null;
+      clean[key] = cleaned;
+      continue;
+    }
     clean[key] = entry;
   }
   return clean;

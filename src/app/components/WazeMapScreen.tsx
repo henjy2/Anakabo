@@ -5,7 +5,6 @@ import {
   Volume2, VolumeX, ChevronRight, LogOut, Settings,
   BarChart3, User, Loader2, Calendar, Star, Info,
   Plus, ZoomIn, ZoomOut, Lightbulb, Clock, Layers,
-  Fuel, Coffee, Cross, Landmark, ShoppingCart, Utensils,
   Map as MapIcon, Leaf, Satellite, Moon, Route,
   Bike, TrainFront, CarFront,
   Check,
@@ -163,7 +162,9 @@ async function calcRoute(
         overview: 'full',
         steps: 'true',
         language: 'fr',
-        annotations: 'congestion,congestion_numeric,duration,distance,speed',
+        annotations: mapboxProfile === 'driving-traffic'
+          ? 'congestion,congestion_numeric,duration,distance,speed'
+          : 'duration,distance,speed',
       });
       const response = await fetch(
         `https://api.mapbox.com/directions/v5/mapbox/${mapboxProfile}/${coordinates}?${params}`,
@@ -254,15 +255,6 @@ const EXTRA_MODES: { id: TransportMode; emoji: string; label: string }[] = [
 
 // ALL_VOICE_LANGUAGES imported from voiceLanguages.ts
 
-const SMART_SUGGESTIONS = [
-  { icon: Fuel, key: 'gasStation', query: 'gas station fuel', color: '#F59E0B' },
-  { icon: Utensils, key: 'restaurant', query: 'restaurant', color: '#EF4444' },
-  { icon: Cross, key: 'pharmacy', query: 'pharmacy pharmacie', color: '#10B981' },
-  { icon: Landmark, key: 'atm', query: 'ATM bank distributeur', color: '#6366F1' },
-  { icon: ShoppingCart, key: 'supermarket', query: 'supermarket supermarche', color: '#8B5CF6' },
-  { icon: Coffee, key: 'cafeLabel', query: 'cafe coffee', color: '#92400E' },
-];
-
 const MAP_STYLES = [
   { id: 'standard', label: 'Standard', icon: MapIcon, color: '#2563EB' },
   { id: 'simple', label: 'Simple', icon: Layers, color: '#94A3B8' },
@@ -274,11 +266,6 @@ const MAP_STYLES = [
 const DEFAULT_NAVIGATION_DISPLAY = {
   enabledTransportModes: ['car', 'pedestrian', 'bike', 'transit', 'scooter', 'taxi'],
   showSearchBar: true,
-  showHomeShortcut: true,
-  showWorkShortcut: true,
-  showFriendsShortcut: true,
-  showParkingShortcut: true,
-  nearbyCategories: ['gasStation', 'restaurant', 'pharmacy', 'atm', 'supermarket', 'cafeLabel'],
 };
 
 function recordTopSearch(label: string) {
@@ -551,11 +538,6 @@ export function WazeMapScreen({ onOpenMetrics, onOpenPreferences, onOpenSettings
     routeInfo, destLabel, routeOriginText, selectedMode, selectedCountry?.code,
     language, saveRouteToHistory, speak,
   ]);
-
-  const handleQuickAction = useCallback((address: string | undefined, label: string) => {
-    if (!address) { showToast(t('addressNotConfigured')); return; }
-    doSearch(address);
-  }, [doSearch]);
 
   const shareLocation = useCallback(() => {
     setMenuOpen(false);
@@ -1018,40 +1000,6 @@ export function WazeMapScreen({ onOpenMetrics, onOpenPreferences, onOpenSettings
             )}
           </div>
 
-          {/* Quick actions + smart suggestions grid */}
-          {!routeInfo && (
-            <>
-              <div style={{ borderTop: '1px solid #f0f0f0', display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr' }}>
-                {[
-                  { enabled: displaySettings.showHomeShortcut, icon: Home, label: t('home'), action: () => handleQuickAction(user?.preferences?.homeAddress, t('home')), color: '#2563EB' },
-                  { enabled: displaySettings.showWorkShortcut, icon: Briefcase, label: t('work'), action: () => handleQuickAction(user?.preferences?.workAddress, t('work')), color: '#7C3AED' },
-                  { enabled: displaySettings.showFriendsShortcut, icon: Users, label: t('friends'), action: () => setMenuOpen(true), color: '#059669' },
-                  { enabled: displaySettings.showParkingShortcut, icon: ParkingCircle, label: t('parkingLabel'), action: () => handleSmartSuggestion('parking', t('parkingLabel')), color: '#D97706' },
-                ].filter(item => item.enabled).map((a, i, items) => (
-                  <button key={i} onClick={a.action} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, padding: '12px 4px', background: 'none', border: 'none', borderRight: i < items.length - 1 ? '1px solid #f0f0f0' : 'none', cursor: 'pointer' }}>
-                    <a.icon size={20} color={a.color} />
-                    <span style={{ fontSize: 11, color: '#555', fontWeight: 500 }}>{a.label}</span>
-                  </button>
-                ))}
-              </div>
-              {/* Smart suggestion chips */}
-              <div style={{ borderTop: '1px solid #f0f0f0', padding: '10px 12px', display: 'flex', gap: 6, overflowX: 'auto', scrollbarWidth: 'none' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0, fontSize: 11, color: '#F59E0B', fontWeight: 700 }}>
-                  <Lightbulb size={12} /> {t('nearbySuggestions')} :
-                </div>
-                {SMART_SUGGESTIONS.filter(s => displaySettings.nearbyCategories.includes(s.key)).map((s, i) => (
-                  <button
-                    key={i}
-                    onClick={() => handleSmartSuggestion(s.query, t(s.key))}
-                    style={{ display: 'flex', alignItems: 'center', gap: 5, padding: '5px 10px', borderRadius: 99, background: '#F8FAFC', border: '1px solid #E2E8F0', fontSize: 12, color: '#334155', cursor: 'pointer', flexShrink: 0, fontWeight: 500 }}
-                  >
-                    <s.icon size={12} color={s.color} />
-                    {t(s.key)}
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
           </div>
         )}
       </div>

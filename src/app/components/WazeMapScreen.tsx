@@ -6,6 +6,9 @@ import {
   BarChart3, User, Loader2, Calendar, Star, Info,
   Plus, ZoomIn, ZoomOut, Lightbulb, Clock, Layers,
   Fuel, Coffee, Cross, Landmark, ShoppingCart, Utensils,
+  Map as MapIcon, Leaf, Satellite, Moon, Route,
+  Bike, TrainFront, CarFront,
+  Check,
 } from "lucide-react";
 import { MapboxMap, type MapboxMapRef } from "./MapboxMap";
 import { useLanguage } from "../contexts/LanguageContext";
@@ -188,6 +191,14 @@ const SMART_SUGGESTIONS = [
   { icon: Coffee, key: 'cafeLabel', query: 'cafe coffee', color: '#92400E' },
 ];
 
+const MAP_STYLES = [
+  { id: 'standard', label: 'Standard', icon: MapIcon, color: '#2563EB' },
+  { id: 'simple', label: 'Simple', icon: Layers, color: '#94A3B8' },
+  { id: 'nature', label: 'Nature', icon: Leaf, color: '#16A34A' },
+  { id: 'satellite', label: 'Satellite', icon: Satellite, color: '#475569' },
+  { id: 'night', label: 'Nuit', icon: Moon, color: '#111827' },
+] as const;
+
 interface WazeMapScreenProps {
   onOpenMetrics: () => void;
   onOpenPreferences: () => void;
@@ -223,12 +234,16 @@ export function WazeMapScreen({ onOpenMetrics, onOpenPreferences, onOpenSettings
 
   // New UI states
   const [showAddModePanel, setShowAddModePanel] = useState(false);
+  const [showMapOptions, setShowMapOptions] = useState(false);
+  const [showRoutePlanner, setShowRoutePlanner] = useState(false);
+  const [routeOriginText, setRouteOriginText] = useState('');
+  const [routeDestinationText, setRouteDestinationText] = useState('');
   const [extraModes, setExtraModes] = useState<typeof EXTRA_MODES>([]);
   const [showSmartSuggestions, setShowSmartSuggestions] = useState(false);
   const [smartResults, setSmartResults] = useState<Array<{ label: string; coords: [number, number]; category: string }>>([]);
   const [loadingSmarts, setLoadingSmarts] = useState(false);
   const [showSavedPlaces, setShowSavedPlaces] = useState(false);
-  const [mapStyle, setMapStyle] = useState<'street' | 'satellite'>('street');
+  const [mapStyle, setMapStyle] = useState<'standard' | 'simple' | 'nature' | 'satellite' | 'night'>('standard');
   const [showTripPlanning, setShowTripPlanning] = useState(false);
   const [speedLimit, setSpeedLimit] = useState<number | null>(null);
 
@@ -308,6 +323,50 @@ export function WazeMapScreen({ onOpenMetrics, onOpenPreferences, onOpenSettings
       setLoading(false);
     }
   }, [destCoords, originCoords, t]);
+
+  const planRoute = useCallback(async () => {
+    if (!routeDestinationText.trim()) {
+      showToast('Indiquez une adresse d’arrivée');
+      return;
+    }
+    setLoading(true);
+    try {
+      const originResult = routeOriginText.trim()
+        ? await geocode(routeOriginText, originCoords[1], originCoords[0], language)
+        : null;
+      const nextOrigin = originResult?.coords ?? originCoords;
+      const destinationResult = await geocode(
+        routeDestinationText,
+        nextOrigin[1],
+        nextOrigin[0],
+        language,
+      );
+      if (!destinationResult) {
+        showToast(t('addressNotFound'));
+        return;
+      }
+      if (!isRouteModeSupported(selectedMode)) {
+        showToast(t('routeProviderRequired'));
+        return;
+      }
+      const route = await calcRoute(nextOrigin, destinationResult.coords, selectedMode);
+      if (!route) {
+        showToast(t('routeCalcError'));
+        return;
+      }
+      setOriginCoords(nextOrigin);
+      setDestCoords(destinationResult.coords);
+      setDestLabel(destinationResult.label);
+      setSearchText(destinationResult.label);
+      setRouteDestinationText(destinationResult.label);
+      if (originResult) setRouteOriginText(originResult.label);
+      setRouteInfo(route);
+      setShowRoutePlanner(false);
+      speak(speakText(language, 'routeFound', { dur: route.duration, dist: route.distance }));
+    } finally {
+      setLoading(false);
+    }
+  }, [routeDestinationText, routeOriginText, originCoords, language, selectedMode, speak, t]);
 
   const handleMapClick = useCallback(async ({ lng, lat }: { lng: number; lat: number }) => {
     const coords: [number, number] = [lng, lat];
@@ -437,9 +496,30 @@ export function WazeMapScreen({ onOpenMetrics, onOpenPreferences, onOpenSettings
               <div style={{ fontSize: 8, color: '#3B82F6', letterSpacing: '0.15em', textTransform: 'uppercase' }}>Navigation</div>
             </div>
           </div>
+          <button
+            onClick={() => {
+              setShowRoutePlanner(value => !value);
+              setShowMapOptions(false);
+              if (!routeDestinationText && searchText) setRouteDestinationText(searchText);
+            }}
+            style={{ height: 44, padding: '0 14px', borderRadius: 16, border: 'none', background: showRoutePlanner ? '#2563EB' : 'white', color: showRoutePlanner ? 'white' : '#334155', display: 'flex', alignItems: 'center', gap: 7, boxShadow: '0 2px 12px rgba(0,0,0,0.15)', cursor: 'pointer', fontSize: 13, fontWeight: 700 }}
+          >
+            <Route size={18} />
+            Itinéraires
+          </button>
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, pointerEvents: 'auto' }}>
+          <button
+            onClick={() => {
+              setShowMapOptions(value => !value);
+              setShowRoutePlanner(false);
+            }}
+            title="Options de carte"
+            style={{ ...btn(), background: showMapOptions ? '#EFF6FF' : 'white' }}
+          >
+            <Layers size={20} color={showMapOptions ? '#2563EB' : '#333'} />
+          </button>
           <button
             onClick={() => (onOpenSettings ?? onOpenPreferences)()}
             title="Langue et guidage vocal dans Paramètres"
@@ -474,6 +554,92 @@ export function WazeMapScreen({ onOpenMetrics, onOpenPreferences, onOpenSettings
           </div>
         </div>
       </div>
+
+      {showRoutePlanner && (
+        <div style={{ position: 'absolute', top: 72, left: 12, zIndex: 25, width: 'min(380px, calc(100vw - 88px))', background: 'white', borderRadius: 18, padding: 16, boxShadow: '0 12px 36px rgba(15,23,42,0.22)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 16, fontWeight: 800, color: '#111827' }}>
+              <Route size={20} color="#2563EB" />
+              Calculer un itinéraire
+            </div>
+            <button onClick={() => setShowRoutePlanner(false)} style={{ border: 'none', background: '#F1F5F9', width: 30, height: 30, borderRadius: '50%', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <X size={16} color="#64748B" />
+            </button>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 11, fontWeight: 700, color: '#64748B' }}>
+              DÉPART
+              <input
+                value={routeOriginText}
+                onChange={event => setRouteOriginText(event.target.value)}
+                placeholder="Ma position actuelle"
+                style={{ width: '100%', boxSizing: 'border-box', border: '1px solid #CBD5E1', borderRadius: 11, padding: '11px 12px', fontSize: 14, color: '#0F172A', outlineColor: '#2563EB' }}
+              />
+            </label>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 11, fontWeight: 700, color: '#64748B' }}>
+              ARRIVÉE
+              <input
+                value={routeDestinationText}
+                onChange={event => setRouteDestinationText(event.target.value)}
+                onKeyDown={event => { if (event.key === 'Enter') void planRoute(); }}
+                placeholder="Adresse complète de destination"
+                style={{ width: '100%', boxSizing: 'border-box', border: '1px solid #CBD5E1', borderRadius: 11, padding: '11px 12px', fontSize: 14, color: '#0F172A', outlineColor: '#2563EB' }}
+              />
+            </label>
+            <button
+              onClick={() => void planRoute()}
+              disabled={loading || !routeDestinationText.trim()}
+              style={{ width: '100%', border: 'none', borderRadius: 12, padding: '12px 14px', background: loading || !routeDestinationText.trim() ? '#CBD5E1' : '#2563EB', color: 'white', fontSize: 14, fontWeight: 800, cursor: loading || !routeDestinationText.trim() ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}
+            >
+              {loading ? <Loader2 size={17} style={{ animation: 'spin 1s linear infinite' }} /> : <Navigation size={17} />}
+              Afficher l’itinéraire
+            </button>
+          </div>
+        </div>
+      )}
+
+      {showMapOptions && (
+        <div style={{ position: 'absolute', top: 12, right: 68, zIndex: 25, width: 260, maxHeight: 'calc(100vh - 24px)', overflowY: 'auto', background: 'white', borderRadius: 16, boxShadow: '0 12px 36px rgba(15,23,42,0.24)' }}>
+          <div style={{ padding: '14px 14px 10px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid #E5E7EB' }}>
+            <div style={{ fontSize: 17, fontWeight: 800, color: '#334155' }}>Options de carte</div>
+            <button onClick={() => setShowMapOptions(false)} style={{ border: 'none', background: 'none', cursor: 'pointer', padding: 3 }}>
+              <X size={20} color="#64748B" />
+            </button>
+          </div>
+          <div style={{ padding: '10px 14px 6px', fontSize: 12, fontWeight: 800, color: '#334155' }}>Thème</div>
+          {MAP_STYLES.map(option => {
+            const active = mapStyle === option.id;
+            return (
+              <button
+                key={option.id}
+                onClick={() => setMapStyle(option.id)}
+                style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 11, padding: '10px 14px', border: 'none', borderBottom: '1px solid #F1F5F9', background: active ? '#EFF6FF' : 'white', color: active ? '#2563EB' : '#475569', cursor: 'pointer', textAlign: 'left', fontSize: 14, fontWeight: active ? 800 : 500 }}
+              >
+                <span style={{ width: 36, height: 36, borderRadius: '50%', border: `2px solid ${active ? '#2563EB' : '#E2E8F0'}`, background: active ? '#DBEAFE' : '#F8FAFC', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  <option.icon size={18} color={option.color} />
+                </span>
+                {option.label}
+                {active && <Check size={17} style={{ marginLeft: 'auto' }} />}
+              </button>
+            );
+          })}
+          <div style={{ padding: '13px 14px 6px', fontSize: 12, fontWeight: 800, color: '#334155' }}>Aide au déplacement</div>
+          {[
+            { label: 'Neutre', icon: Route, active: true },
+            { label: 'Trafic', icon: CarFront, active: false },
+            { label: 'Vélo', icon: Bike, active: false },
+            { label: 'RER / Métro', icon: TrainFront, active: false },
+          ].map(option => (
+            <div key={option.label} style={{ display: 'flex', alignItems: 'center', gap: 11, padding: '10px 14px', borderTop: '1px solid #F1F5F9', color: option.active ? '#059669' : '#94A3B8' }}>
+              <span style={{ width: 34, height: 34, borderRadius: '50%', border: `1px solid ${option.active ? '#10B981' : '#E2E8F0'}`, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                <option.icon size={17} />
+              </span>
+              <span style={{ fontSize: 14, fontWeight: option.active ? 700 : 500 }}>{option.label}</span>
+              {!option.active && <span style={{ marginLeft: 'auto', fontSize: 9, fontWeight: 700, color: '#94A3B8' }}>BIENTÔT</span>}
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* BOTTOM PANEL */}
       <div style={{ position: 'absolute', bottom: 0, left: 0, right: 0, zIndex: 10, padding: '0 12px 20px', display: 'flex', flexDirection: 'column', gap: 10 }}>

@@ -40,17 +40,31 @@ interface MapboxMapProps {
   onMapClick?: (coords: { lng: number; lat: number }) => void;
   mode?: string;
   height?: string;
-  mapStyle?: 'street' | 'satellite';
+  mapStyle?: 'standard' | 'simple' | 'nature' | 'satellite' | 'night';
 }
 
 const TILE_URLS = {
-  street: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+  standard: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+  simple: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+  nature: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}',
   satellite: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+  night: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
 };
 
 const TILE_ATTRIBUTIONS = {
-  street: 'Tiles &copy; Esri',
+  standard: '&copy; OpenStreetMap contributors',
+  simple: 'Tiles &copy; Esri',
+  nature: 'Tiles &copy; Esri',
   satellite: 'Tiles &copy; Esri &mdash; Source: Esri, USGS, NOAA',
+  night: 'Tiles &copy; Esri',
+};
+
+const TILE_MAX_ZOOM: Record<NonNullable<MapboxMapProps['mapStyle']>, number> = {
+  standard: 19,
+  simple: 16,
+  nature: 19,
+  satellite: 19,
+  night: 16,
 };
 
 const FALLBACK_CENTER: [number, number] = [-72, 19];
@@ -81,7 +95,7 @@ function isValidRouteGeoJSON(value: GeoJSON.FeatureCollection): boolean {
 }
 
 export const MapboxMap = forwardRef<MapboxMapRef, MapboxMapProps>(
-  ({ origin, destination, routeGeoJSON, onMapClick, height = '100%', mapStyle = 'street' }, ref) => {
+  ({ origin, destination, routeGeoJSON, onMapClick, height = '100%', mapStyle = 'standard' }, ref) => {
     const { mapCenter, mapZoom } = useCountry();
     const containerRef = useRef<HTMLDivElement>(null);
     const mapRef = useRef<L.Map | null>(null);
@@ -119,7 +133,7 @@ export const MapboxMap = forwardRef<MapboxMapRef, MapboxMapProps>(
       const tl = L.tileLayer(TILE_URLS[mapStyle], {
         attribution: TILE_ATTRIBUTIONS[mapStyle],
         detectRetina: true,
-        maxNativeZoom: 19,
+        maxNativeZoom: TILE_MAX_ZOOM[mapStyle],
         maxZoom: 19,
       }).addTo(map);
       tileLayerRef.current = tl;
@@ -138,7 +152,7 @@ export const MapboxMap = forwardRef<MapboxMapRef, MapboxMapProps>(
       const tl = L.tileLayer(TILE_URLS[mapStyle], {
         attribution: TILE_ATTRIBUTIONS[mapStyle],
         detectRetina: true,
-        maxNativeZoom: 19,
+        maxNativeZoom: TILE_MAX_ZOOM[mapStyle],
         maxZoom: 19,
       }).addTo(map);
       tileLayerRef.current = tl;

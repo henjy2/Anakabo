@@ -497,12 +497,33 @@ export function SettingsScreen({ onClose }: SettingsScreenProps) {
   // ── Section: Général ─────────────────────────────────────────────────────────
 
   const renderGeneral = () => {
+    const haitianCreole = ALL_VOICE_LANGUAGES.find(languageItem => languageItem.code === 'ht');
     const sortedLangs = [...ALL_VOICE_LANGUAGES].sort((a, b) =>
       a.label.localeCompare(b.label),
-    );
+    ).filter(languageItem => languageItem.code !== 'ht');
     return (
       <div>
-        <SectionHeader>Langue</SectionHeader>
+        <SectionHeader>Langue de l’application</SectionHeader>
+        {haitianCreole && (
+          <button
+            onClick={() => setDraftLanguage(haitianCreole.code)}
+            style={{
+              width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+              padding: '13px 16px', backgroundColor: draftLanguage === 'ht' ? '#EFF6FF' : '#fff',
+              border: 'none', borderBottom: '1px solid #DBEAFE', cursor: 'pointer', textAlign: 'left',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}>
+              <span style={{ fontSize: 24 }}>{haitianCreole.flag}</span>
+              <div>
+                <div style={{ fontSize: 14, fontWeight: 800, color: '#1D4ED8' }}>Kreyòl Ayisyen — AYITI</div>
+                <div style={{ fontSize: 12, color: '#64748B' }}>Créole haïtien</div>
+              </div>
+            </div>
+            {draftLanguage === 'ht' && <Check size={19} color="#2563EB" />}
+          </button>
+        )}
+        <SectionHeader>Toutes les langues</SectionHeader>
         {sortedLangs.map(l => (
           <div
             key={l.code}

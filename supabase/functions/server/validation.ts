@@ -46,7 +46,10 @@ export function cleanPreferences(value: unknown): Record<string, unknown> | null
 
 export function cleanRoute(value: unknown) {
   if (!isPlainObject(value)) return null;
-  const { origin, destination, mode, duration, distance, country, language } = value;
+  const {
+    origin, destination, mode, duration, distance, country, language,
+    startedAt, trafficDelayMinutes, trafficLevel, trafficZones,
+  } = value;
   if (
     typeof origin !== "string" || !origin.trim() || origin.length > 500
     || typeof destination !== "string" || !destination.trim() || destination.length > 500
@@ -56,6 +59,20 @@ export function cleanRoute(value: unknown) {
   if (distance !== undefined && (typeof distance !== "number" || !Number.isFinite(distance) || distance < 0)) return null;
   if (country !== undefined && (typeof country !== "string" || country.length > 10)) return null;
   if (language !== undefined && (typeof language !== "string" || language.length > 20)) return null;
+  if (startedAt !== undefined && (typeof startedAt !== "string" || startedAt.length > 40)) return null;
+  if (
+    trafficDelayMinutes !== undefined
+    && (typeof trafficDelayMinutes !== "number" || !Number.isFinite(trafficDelayMinutes) || trafficDelayMinutes < 0)
+  ) return null;
+  if (
+    trafficLevel !== undefined
+    && !["unknown", "low", "moderate", "heavy"].includes(String(trafficLevel))
+  ) return null;
+  if (
+    trafficZones !== undefined
+    && (!Array.isArray(trafficZones) || trafficZones.length > 20
+      || trafficZones.some(zone => typeof zone !== "string" || zone.length > 120))
+  ) return null;
 
   return {
     origin: origin.trim(),
@@ -65,5 +82,31 @@ export function cleanRoute(value: unknown) {
     ...(distance === undefined ? {} : { distance }),
     ...(country === undefined ? {} : { country }),
     ...(language === undefined ? {} : { language }),
+    ...(startedAt === undefined ? {} : { startedAt }),
+    ...(trafficDelayMinutes === undefined ? {} : { trafficDelayMinutes }),
+    ...(trafficLevel === undefined ? {} : { trafficLevel }),
+    ...(trafficZones === undefined ? {} : { trafficZones }),
+  };
+}
+
+export function cleanFavorite(value: unknown) {
+  if (!isPlainObject(value)) return null;
+  const { kind, label, category, coords, route } = value;
+  if (!["place", "route"].includes(String(kind))) return null;
+  if (typeof label !== "string" || !label.trim() || label.length > 500) return null;
+  if (typeof category !== "string" || !category.trim() || category.length > 80) return null;
+  if (
+    coords !== undefined
+    && (!Array.isArray(coords) || coords.length !== 2
+      || coords.some(coordinate => typeof coordinate !== "number" || !Number.isFinite(coordinate)))
+  ) return null;
+  const cleanRouteValue = route === undefined ? undefined : cleanRoute(route);
+  if (kind === "route" && !cleanRouteValue) return null;
+  return {
+    kind,
+    label: label.trim(),
+    category: category.trim(),
+    ...(coords === undefined ? {} : { coords }),
+    ...(cleanRouteValue === undefined ? {} : { route: cleanRouteValue }),
   };
 }

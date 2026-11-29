@@ -27,8 +27,8 @@ import { useAuth } from '../contexts/AuthContext';
 import { LanguageSelector } from './LanguageSelector';
 import { CountrySelector } from './CountrySelector';
 import { MapboxMap } from './MapboxMap';
+import { MAPBOX_ACCESS_TOKEN } from '../utils/mapbox';
 
-const MAPBOX_TOKEN = 'pk.eyJ1Ijoic2VwaGFuZSIsImEiOiJjbXFjdWlqZnkwcXU0MnJxeW10bDA3Ym12In0.PK_YiNQe-V3EHjbzJI12Kg';
 
 interface MapScreenProps {
   mode: TransportMode;
@@ -157,8 +157,9 @@ interface RouteInfo {
 }
 
 async function geocode(query: string, proximity?: [number, number]): Promise<[number, number] | null> {
+  if (!MAPBOX_ACCESS_TOKEN) return null;
   const proximityParam = proximity ? `&proximity=${proximity[0]},${proximity[1]}` : '';
-  const url = `https://api.mapbox.com/geocoding/v5/mapbox.places/${encodeURIComponent(query)}.json?access_token=${MAPBOX_TOKEN}&limit=1${proximityParam}`;
+  const url = `https://api.mapbox.com/geocoding/v5/mapbox.places/${encodeURIComponent(query)}.json?access_token=${MAPBOX_ACCESS_TOKEN}&limit=1${proximityParam}`;
   try {
     const res = await fetch(url);
     const data = await res.json();
@@ -177,7 +178,8 @@ async function getRoute(
   destCoords: [number, number],
   profile: string
 ): Promise<RouteInfo | null> {
-  const url = `https://api.mapbox.com/directions/v5/mapbox/${profile}/${originCoords[0]},${originCoords[1]};${destCoords[0]},${destCoords[1]}?geometries=geojson&access_token=${MAPBOX_TOKEN}`;
+  if (!MAPBOX_ACCESS_TOKEN) return null;
+  const url = `https://api.mapbox.com/directions/v5/mapbox/${profile}/${originCoords[0]},${originCoords[1]};${destCoords[0]},${destCoords[1]}?geometries=geojson&access_token=${MAPBOX_ACCESS_TOKEN}`;
   try {
     const res = await fetch(url);
     const data = await res.json();

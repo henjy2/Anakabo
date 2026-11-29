@@ -53,6 +53,9 @@ interface AuthContextType {
   updatePreferences: (preferences: Partial<UserPreferences>) => void;
   saveRouteToHistory: (route: RouteRecord) => Promise<void>;
   getRouteHistory: () => Promise<RouteRecord[]>;
+  saveFavorite: (favorite: FavoriteRecord) => Promise<FavoriteRecord>;
+  getFavorites: () => Promise<FavoriteRecord[]>;
+  removeFavorite: (id: string) => Promise<void>;
 }
 
 export interface RouteRecord {
@@ -64,6 +67,20 @@ export interface RouteRecord {
   distance?: number;
   country?: string;
   language?: string;
+  savedAt?: string;
+  startedAt?: string;
+  trafficDelayMinutes?: number;
+  trafficLevel?: 'unknown' | 'low' | 'moderate' | 'heavy';
+  trafficZones?: string[];
+}
+
+export interface FavoriteRecord {
+  id?: string;
+  kind: 'place' | 'route';
+  label: string;
+  category: string;
+  coords?: [number, number];
+  route?: RouteRecord;
   savedAt?: string;
 }
 
@@ -324,6 +341,79 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [user]);
 
+  const favoritesKey = `anakabo_favorites:${user?.id ?? 'guest'}`;
+
+  const getLocalFavorites = useCallback((): FavoriteRecord[] => {
+    try {
+      return JSON.parse(localStorage.getItem(favoritesKey) ?? '[]') as FavoriteRecord[];
+    } catch {
+      return [];
+    }
+  }, [favoritesKey]);
+
+  const saveFavorite = useCallback(async (favorite: FavoriteRecord): Promise<FavoriteRecord> => {
+    const localFavorite: FavoriteRecord = {
+      ...favorite,
+      id: favorite.id ?? crypto.randomUUID(),
+      savedAt: favorite.savedAt ?? new Date().toISOString(),
+    };
+    const localFavorites = getLocalFavorites();
+    localStorage.setItem(
+      favoritesKey,
+      JSON.stringify([localFavorite, ...localFavorites.filter(item => item.id !== localFavorite.id)].slice(0, 100)),
+    );
+
+    if (!user?.accessToken) return localFavorite;
+    try {
+      const response = await fetch(`${SERVER}/favorites`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${user.accessToken}`,
+        },
+        body: JSON.stringify(favorite),
+      });
+      if (!response.ok) return localFavorite;
+      const saved = (await response.json()).favorite as FavoriteRecord;
+      localStorage.setItem(
+        favoritesKey,
+        JSON.stringify([saved, ...localFavorites.filter(item => item.id !== localFavorite.id)].slice(0, 100)),
+      );
+      return saved;
+    } catch {
+      return localFavorite;
+    }
+  }, [favoritesKey, getLocalFavorites, user?.accessToken]);
+
+  const getFavorites = useCallback(async (): Promise<FavoriteRecord[]> => {
+    if (!user?.accessToken) return getLocalFavorites();
+    try {
+      const response = await fetch(`${SERVER}/favorites`, {
+        headers: { Authorization: `Bearer ${user.accessToken}` },
+      });
+      if (!response.ok) return getLocalFavorites();
+      const favorites = ((await response.json()).favorites ?? []) as FavoriteRecord[];
+      localStorage.setItem(favoritesKey, JSON.stringify(favorites));
+      return favorites;
+    } catch {
+      return getLocalFavorites();
+    }
+  }, [favoritesKey, getLocalFavorites, user?.accessToken]);
+
+  const removeFavorite = useCallback(async (id: string): Promise<void> => {
+    localStorage.setItem(
+      favoritesKey,
+      JSON.stringify(getLocalFavorites().filter(item => item.id !== id)),
+    );
+    if (!user?.accessToken) return;
+    try {
+      await fetch(`${SERVER}/favorites/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${user.accessToken}` },
+      });
+    } catch { /* keep local removal */ }
+  }, [favoritesKey, getLocalFavorites, user?.accessToken]);
+
   return (
     <AuthContext.Provider
       value={{
@@ -340,6 +430,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         updatePreferences,
         saveRouteToHistory,
         getRouteHistory,
+        saveFavorite,
+        getFavorites,
+        removeFavorite,
       }}
     >
       {children}

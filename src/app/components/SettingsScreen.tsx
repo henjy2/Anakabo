@@ -1,12 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { useLanguage } from '../contexts/LanguageContext';
-import { useAuth } from '../contexts/AuthContext';
+import { useAuth, type FavoriteRecord, type RouteRecord } from '../contexts/AuthContext';
 import { ALL_VOICE_LANGUAGES } from '../utils/voiceLanguages';
 import {
   ChevronRight, ChevronLeft, X, Settings, Map, Volume2, AlertTriangle,
   Fuel, Bell, Clock, User, Lock, Info, Users,
   Check, ToggleLeft, ToggleRight, Sliders, Star,
   Mic, Smartphone, Navigation, Zap, Shield, Mail,
+  Route, History, Heart, Search, MapPin, Trash2,
 } from 'lucide-react';
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -97,6 +98,14 @@ const FUEL_BRANDS = [
 type AlertRecord = Record<string, { show: boolean; alert: boolean }>;
 
 interface SettingsState {
+  // Navigation shortcuts
+  enabledTransportModes: string[];
+  showSearchBar: boolean;
+  showHomeShortcut: boolean;
+  showWorkShortcut: boolean;
+  showFriendsShortcut: boolean;
+  showParkingShortcut: boolean;
+  nearbyCategories: string[];
   // General
   distanceUnit: 'km' | 'miles';
   preventAutoLock: boolean;
@@ -248,6 +257,13 @@ const makeDefaultRadarSubTypes = (): AlertRecord =>
   Object.fromEntries(RADAR_SUBTYPES.map(({ key }) => [key, { show: true, alert: true }]));
 
 const DEFAULT_SETTINGS: SettingsState = {
+  enabledTransportModes: ['car', 'pedestrian', 'bike', 'transit', 'scooter', 'taxi'],
+  showSearchBar: true,
+  showHomeShortcut: true,
+  showWorkShortcut: true,
+  showFriendsShortcut: true,
+  showParkingShortcut: true,
+  nearbyCategories: ['gasStation', 'restaurant', 'pharmacy', 'atm', 'supermarket', 'cafeLabel'],
   distanceUnit: 'km',
   preventAutoLock: true,
   keepInForeground: true,
@@ -315,7 +331,10 @@ interface SettingsScreenProps {
 
 export function SettingsScreen({ onClose }: SettingsScreenProps) {
   const { t, language, setLanguage, isVoiceEnabled, setVoiceEnabled } = useLanguage();
-  const { user, logout, updatePreferences } = useAuth();
+  const {
+    user, logout, updatePreferences, getRouteHistory,
+    getFavorites, saveFavorite, removeFavorite,
+  } = useAuth();
 
   const [section, setSection] = useState<string | null>(null);
   const [draftLanguage, setDraftLanguage] = useState(language);
@@ -339,12 +358,32 @@ export function SettingsScreen({ onClose }: SettingsScreenProps) {
   const [expandedRadarMap, setExpandedRadarMap] = useState(false);
   const [expandedRadarAlert, setExpandedRadarAlert] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [routeHistory, setRouteHistory] = useState<RouteRecord[]>([]);
+  const [favorites, setFavorites] = useState<FavoriteRecord[]>([]);
+  const [topSearches, setTopSearches] = useState<Array<{ label: string; count: number; lastUsed: string }>>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
 
   useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => setToast(null), 3000);
     return () => clearTimeout(timer);
   }, [toast]);
+
+  useEffect(() => {
+    if (section !== 'history') return;
+    setHistoryLoading(true);
+    Promise.all([getRouteHistory(), getFavorites()])
+      .then(([routes, savedFavorites]) => {
+        setRouteHistory(routes);
+        setFavorites(savedFavorites);
+        try {
+          setTopSearches(JSON.parse(localStorage.getItem('anakabo_top_searches') ?? '[]'));
+        } catch {
+          setTopSearches([]);
+        }
+      })
+      .finally(() => setHistoryLoading(false));
+  }, [section, getRouteHistory, getFavorites]);
 
   const saveSettings = () => {
     try {
@@ -417,9 +456,18 @@ export function SettingsScreen({ onClose }: SettingsScreenProps) {
         : [...p.preferredFuels, fuel],
     }));
 
+  const toggleListValue = (key: 'enabledTransportModes' | 'nearbyCategories', value: string) =>
+    setSettings(previous => ({
+      ...previous,
+      [key]: previous[key].includes(value)
+        ? previous[key].filter(item => item !== value)
+        : [...previous[key], value],
+    }));
+
   // ── Categories ───────────────────────────────────────────────────────────────
 
   const categories = [
+    { id: 'navigation',    label: 'Navigation',       icon: <Route      size={22} color="#fff" />, color: '#2563eb' },
     { id: 'general',       label: 'Général',         icon: <Settings   size={22} color="#fff" />, color: '#3b82f6' },
     { id: 'map',           label: 'Carte',            icon: <Map        size={22} color="#fff" />, color: '#22c55e' },
     { id: 'voice',         label: 'Voix & Son',       icon: <Volume2    size={22} color="#fff" />, color: '#a855f7' },
@@ -427,6 +475,7 @@ export function SettingsScreen({ onClose }: SettingsScreenProps) {
     { id: 'fuel',          label: 'Carburant',        icon: <Fuel       size={22} color="#fff" />, color: '#eab308' },
     { id: 'notifications', label: 'Notifs',           icon: <Bell       size={22} color="#fff" />, color: '#ef4444' },
     { id: 'reminders',     label: 'Rappels',          icon: <Clock      size={22} color="#fff" />, color: '#14b8a6' },
+    { id: 'history',       label: 'Historique',       icon: <History    size={22} color="#fff" />, color: '#0f766e' },
     { id: 'account',       label: 'Compte',           icon: <User       size={22} color="#fff" />, color: '#6366f1' },
     { id: 'privacy',       label: 'Confidentialité',  icon: <Lock       size={22} color="#fff" />, color: '#6b7280' },
     { id: 'about',         label: 'À propos',         icon: <Info       size={22} color="#fff" />, color: '#0ea5e9' },
@@ -1177,10 +1226,214 @@ export function SettingsScreen({ onClose }: SettingsScreenProps) {
     );
   };
 
+  const renderNavigation = () => {
+    const transportModes = [
+      ['car', 'Voiture'],
+      ['pedestrian', 'Piétons'],
+      ['bike', 'Vélo'],
+      ['transit', 'Transports'],
+      ['scooter', 'Trottinette'],
+      ['taxi', 'Taxi'],
+    ];
+    const nearbyOptions = [
+      ['gasStation', 'Station-service'],
+      ['restaurant', 'Restaurant'],
+      ['pharmacy', 'Pharmacie'],
+      ['atm', 'Distributeur'],
+      ['supermarket', 'Supermarché'],
+      ['cafeLabel', 'Café'],
+    ];
+    return (
+      <div>
+        <SectionHeader>Modes de transport visibles</SectionHeader>
+        {transportModes.map(([value, label]) => (
+          <SettingRow
+            key={value}
+            label={label}
+            right={
+              <Toggle
+                checked={settings.enabledTransportModes.includes(value)}
+                onChange={() => toggleListValue('enabledTransportModes', value)}
+              />
+            }
+          />
+        ))}
+
+        <SectionHeader>Recherche</SectionHeader>
+        <SettingRow
+          label="Afficher la barre « Où allons-nous ? »"
+          right={<Toggle checked={settings.showSearchBar} onChange={() => tog('showSearchBar')} />}
+        />
+
+        <SectionHeader>Raccourcis</SectionHeader>
+        {([
+          ['showHomeShortcut', 'Domicile'],
+          ['showWorkShortcut', 'Travail'],
+          ['showFriendsShortcut', 'Amis'],
+          ['showParkingShortcut', 'Parking'],
+        ] as Array<[keyof SettingsState, string]>).map(([key, label]) => (
+          <SettingRow
+            key={key}
+            label={label}
+            right={<Toggle checked={settings[key] as boolean} onChange={() => tog(key)} />}
+          />
+        ))}
+
+        <SectionHeader>À proximité</SectionHeader>
+        {nearbyOptions.map(([value, label]) => (
+          <SettingRow
+            key={value}
+            label={label}
+            right={
+              <Toggle
+                checked={settings.nearbyCategories.includes(value)}
+                onChange={() => toggleListValue('nearbyCategories', value)}
+              />
+            }
+          />
+        ))}
+
+        <div style={{ padding: 16, color: '#64748B', fontSize: 12, lineHeight: 1.5 }}>
+          Appuyez sur <strong>Enregistrer</strong> pour appliquer ces choix à la carte.
+        </div>
+      </div>
+    );
+  };
+
+  const renderHistory = () => {
+    const reuseRoute = (route: RouteRecord) => {
+      localStorage.setItem('anakabo_pending_route', JSON.stringify(route));
+      setToast('Trajet chargé dans le planificateur');
+      setTimeout(onClose, 500);
+    };
+    const addRouteFavorite = async (route: RouteRecord) => {
+      const favorite = await saveFavorite({
+        kind: 'route',
+        label: `${route.origin} → ${route.destination}`,
+        category: 'Trajet',
+        route,
+      });
+      setFavorites(previous => [favorite, ...previous.filter(item => item.id !== favorite.id)]);
+      setToast('Trajet ajouté aux favoris');
+    };
+    const deleteFavorite = async (favorite: FavoriteRecord) => {
+      if (!favorite.id) return;
+      await removeFavorite(favorite.id);
+      setFavorites(previous => previous.filter(item => item.id !== favorite.id));
+      setToast('Favori supprimé');
+    };
+    const trafficLabel = (route: RouteRecord) => {
+      if (route.trafficLevel === 'heavy') return `Trafic dense${route.trafficDelayMinutes ? ` · +${route.trafficDelayMinutes} min` : ''}`;
+      if (route.trafficLevel === 'moderate') return `Trafic modéré${route.trafficDelayMinutes ? ` · +${route.trafficDelayMinutes} min` : ''}`;
+      if (route.trafficLevel === 'low') return 'Trafic fluide';
+      return 'Données trafic non disponibles';
+    };
+
+    return (
+      <div>
+        {historyLoading && (
+          <div style={{ padding: 24, display: 'flex', justifyContent: 'center', color: '#64748B' }}>
+            Chargement…
+          </div>
+        )}
+
+        <SectionHeader>Historique des trajets</SectionHeader>
+        {!historyLoading && routeHistory.length === 0 && (
+          <div style={{ padding: 18, background: 'white', color: '#64748B', fontSize: 13 }}>
+            Aucun trajet enregistré. Les trajets sont ajoutés lorsque vous lancez la navigation.
+          </div>
+        )}
+        {routeHistory.map((route, index) => (
+          <div key={route.id ?? `${route.savedAt}-${index}`} style={{ padding: 14, background: 'white', borderBottom: '1px solid #E5E7EB' }}>
+            <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
+              <div style={{ width: 34, height: 34, borderRadius: 10, background: '#EFF6FF', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                <Route size={17} color="#2563EB" />
+              </div>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 13, fontWeight: 800, color: '#1F2937' }}>{route.origin}</div>
+                <div style={{ fontSize: 12, color: '#64748B', margin: '2px 0 6px' }}>vers {route.destination}</div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, fontSize: 11, color: '#64748B' }}>
+                  <span>{route.savedAt ? new Date(route.savedAt).toLocaleString('fr-FR') : 'Heure inconnue'}</span>
+                  {route.duration !== undefined && <span>{route.duration} min</span>}
+                  {route.distance !== undefined && <span>{route.distance} km</span>}
+                </div>
+                <div style={{ marginTop: 6, fontSize: 11, color: route.trafficLevel === 'heavy' ? '#DC2626' : '#64748B' }}>
+                  {trafficLabel(route)}
+                </div>
+                {route.trafficZones && route.trafficZones.length > 0 && (
+                  <div style={{ marginTop: 3, fontSize: 11, color: '#94A3B8' }}>
+                    Zones : {route.trafficZones.join(', ')}
+                  </div>
+                )}
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+              <button onClick={() => reuseRoute(route)} style={{ flex: 1, border: 'none', borderRadius: 9, padding: '8px 10px', background: '#2563EB', color: 'white', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}>
+                Réutiliser
+              </button>
+              <button onClick={() => void addRouteFavorite(route)} style={{ border: '1px solid #F59E0B', borderRadius: 9, padding: '8px 11px', background: '#FFFBEB', color: '#B45309', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, fontWeight: 700 }}>
+                <Heart size={14} /> Favori
+              </button>
+            </div>
+          </div>
+        ))}
+
+        <SectionHeader>Favoris</SectionHeader>
+        {!historyLoading && favorites.length === 0 && (
+          <div style={{ padding: 18, background: 'white', color: '#64748B', fontSize: 13 }}>
+            Aucun favori enregistré.
+          </div>
+        )}
+        {favorites.map(favorite => (
+          <div key={favorite.id ?? `${favorite.label}-${favorite.savedAt}`} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '12px 16px', background: 'white', borderBottom: '1px solid #E5E7EB' }}>
+            <div style={{ width: 32, height: 32, borderRadius: 9, background: '#FFF7ED', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              {favorite.kind === 'route' ? <Route size={16} color="#EA580C" /> : <MapPin size={16} color="#EA580C" />}
+            </div>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 13, fontWeight: 700, color: '#1F2937', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{favorite.label}</div>
+              <div style={{ fontSize: 11, color: '#94A3B8' }}>{favorite.category}</div>
+            </div>
+            {favorite.kind === 'route' && favorite.route && (
+              <button onClick={() => reuseRoute(favorite.route!)} style={{ border: 'none', background: '#EFF6FF', color: '#2563EB', borderRadius: 8, padding: '6px 8px', cursor: 'pointer', fontSize: 11, fontWeight: 700 }}>
+                Choisir
+              </button>
+            )}
+            <button onClick={() => void deleteFavorite(favorite)} style={{ border: 'none', background: '#FEF2F2', width: 30, height: 30, borderRadius: 8, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <Trash2 size={14} color="#DC2626" />
+            </button>
+          </div>
+        ))}
+
+        <SectionHeader>Top recherches</SectionHeader>
+        {topSearches.length === 0 ? (
+          <div style={{ padding: 18, background: 'white', color: '#64748B', fontSize: 13 }}>Aucune recherche récente.</div>
+        ) : topSearches.slice(0, 10).map(search => (
+          <div key={search.label} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '11px 16px', background: 'white', borderBottom: '1px solid #F1F5F9' }}>
+            <Search size={16} color="#64748B" />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 13, color: '#1F2937', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{search.label}</div>
+              <div style={{ fontSize: 10, color: '#94A3B8' }}>{search.count} recherche{search.count > 1 ? 's' : ''}</div>
+            </div>
+            <button
+              onClick={() => {
+                localStorage.setItem('anakabo_pending_route', JSON.stringify({ destination: search.label, mode: 'car' }));
+                onClose();
+              }}
+              style={{ border: 'none', background: '#EFF6FF', color: '#2563EB', borderRadius: 8, padding: '6px 8px', cursor: 'pointer', fontSize: 11, fontWeight: 700 }}
+            >
+              Choisir
+            </button>
+          </div>
+        ))}
+      </div>
+    );
+  };
+
   // ── Section dispatcher ───────────────────────────────────────────────────────
 
   const renderSection = (id: string): React.ReactNode => {
     switch (id) {
+      case 'navigation':    return renderNavigation();
       case 'general':       return renderGeneral();
       case 'map':           return renderMap();
       case 'voice':         return renderVoice();
@@ -1188,6 +1441,7 @@ export function SettingsScreen({ onClose }: SettingsScreenProps) {
       case 'fuel':          return renderFuel();
       case 'notifications': return renderNotifications();
       case 'reminders':     return renderReminders();
+      case 'history':       return renderHistory();
       case 'account':       return renderAccount();
       case 'privacy':       return renderPrivacy();
       case 'about':         return renderAbout();

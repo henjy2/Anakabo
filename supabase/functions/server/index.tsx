@@ -3,7 +3,7 @@ import { cors } from "npm:hono/cors";
 import { logger } from "npm:hono/logger";
 import { createClient } from "npm:@supabase/supabase-js";
 import * as kv from "./kv_store.tsx";
-import { cleanPreferences, cleanRoute, isPlainObject } from "./validation.ts";
+import { cleanFavorite, cleanPreferences, cleanRoute, isPlainObject } from "./validation.ts";
 
 const app = new Hono();
 const API_PREFIX = "/make-server-7faefafb";
@@ -114,6 +114,55 @@ app.post(`${API_PREFIX}/routes/history`, async (c) => {
   } catch (error) {
     console.error("routes:save", error);
     return c.json({ error: "Impossible d’enregistrer l’itinéraire" }, 500);
+  }
+});
+
+app.get(`${API_PREFIX}/favorites`, async (c) => {
+  try {
+    const auth = await requireUser(c);
+    if (!auth.user) return auth.response;
+    const favorites = await kv.getByPrefix(`favorite:${auth.user.id}:`);
+    return c.json({
+      favorites: favorites
+        .filter(isPlainObject)
+        .sort((a, b) => String(b.savedAt).localeCompare(String(a.savedAt))),
+    });
+  } catch (error) {
+    console.error("favorites:get", error);
+    return c.json({ error: "Impossible de charger les favoris" }, 500);
+  }
+});
+
+app.post(`${API_PREFIX}/favorites`, async (c) => {
+  try {
+    const auth = await requireUser(c);
+    if (!auth.user) return auth.response;
+    const favorite = cleanFavorite(await c.req.json());
+    if (!favorite) return c.json({ error: "Favori invalide" }, 400);
+    const savedFavorite = {
+      ...favorite,
+      id: crypto.randomUUID(),
+      savedAt: new Date().toISOString(),
+    };
+    await kv.set(`favorite:${auth.user.id}:${savedFavorite.id}`, savedFavorite);
+    return c.json({ success: true, favorite: savedFavorite }, 201);
+  } catch (error) {
+    console.error("favorites:save", error);
+    return c.json({ error: "Impossible d’enregistrer le favori" }, 500);
+  }
+});
+
+app.delete(`${API_PREFIX}/favorites/:id`, async (c) => {
+  try {
+    const auth = await requireUser(c);
+    if (!auth.user) return auth.response;
+    const id = c.req.param("id");
+    if (!/^[0-9a-f-]{36}$/i.test(id)) return c.json({ error: "Identifiant invalide" }, 400);
+    await kv.del(`favorite:${auth.user.id}:${id}`);
+    return c.json({ success: true });
+  } catch (error) {
+    console.error("favorites:delete", error);
+    return c.json({ error: "Impossible de supprimer le favori" }, 500);
   }
 });
 

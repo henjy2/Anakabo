@@ -18,6 +18,7 @@ import logoSrc from "@/imports/image-6.png";
 import { ALL_VOICE_LANGUAGES } from "../utils/voiceLanguages";
 import { TripPlanningModal } from "./TripPlanningModal";
 import { speakText } from "../utils/translations";
+import { MAPBOX_ACCESS_TOKEN } from "../utils/mapbox";
 import type { TransportMode } from "./HomeScreen";
 
 function formatAddress(item: any): string {
@@ -95,8 +96,21 @@ const routingServers: Partial<Record<TransportMode, string>> = {
   scooter: 'routed-bike',
 };
 
+const mapboxProfiles: Partial<Record<TransportMode, string>> = {
+  car: 'driving-traffic',
+  taxi: 'driving-traffic',
+  carpool: 'driving-traffic',
+  delivery: 'driving-traffic',
+  motorcycle: 'driving-traffic',
+  pedestrian: 'walking',
+  parent: 'walking',
+  tourist: 'walking',
+  bike: 'cycling',
+  scooter: 'cycling',
+};
+
 function isRouteModeSupported(mode: TransportMode) {
-  return typeof routingServers[mode] === 'string';
+  return typeof mapboxProfiles[mode] === 'string' || typeof routingServers[mode] === 'string';
 }
 
 interface RouteStep {
@@ -109,6 +123,9 @@ interface RouteResult {
   distance: number;
   geojson: GeoJSON.FeatureCollection;
   steps: RouteStep[];
+  trafficDelayMinutes?: number;
+  trafficLevel: 'unknown' | 'low' | 'moderate' | 'heavy';
+  trafficZones: string[];
 }
 
 function routeInstruction(step: any): string {
@@ -136,6 +153,59 @@ async function calcRoute(
   dest: [number, number],
   mode: TransportMode
 ): Promise<RouteResult | null> {
+  const mapboxProfile = mapboxProfiles[mode];
+  if (MAPBOX_ACCESS_TOKEN && mapboxProfile) {
+    try {
+      const coordinates = `${origin[0]},${origin[1]};${dest[0]},${dest[1]}`;
+      const params = new URLSearchParams({
+        access_token: MAPBOX_ACCESS_TOKEN,
+        geometries: 'geojson',
+        overview: 'full',
+        steps: 'true',
+        language: 'fr',
+        annotations: 'congestion,congestion_numeric,duration,distance,speed',
+      });
+      const response = await fetch(
+        `https://api.mapbox.com/directions/v5/mapbox/${mapboxProfile}/${coordinates}?${params}`,
+        { signal: AbortSignal.timeout(15000) },
+      );
+      if (response.ok) {
+        const data = await response.json();
+        const route = data.routes?.[0];
+        if (route) {
+          const congestion = (route.legs ?? [])
+            .flatMap((leg: any) => leg.annotation?.congestion ?? [])
+            .filter((level: unknown) => typeof level === 'string') as string[];
+          const trafficLevel = congestion.some(level => level === 'heavy' || level === 'severe')
+            ? 'heavy'
+            : congestion.some(level => level === 'moderate')
+              ? 'moderate'
+              : congestion.some(level => level === 'low')
+                ? 'low'
+                : 'unknown';
+          const trafficDelaySeconds = typeof route.duration_typical === 'number'
+            ? Math.max(0, route.duration - route.duration_typical)
+            : 0;
+          return {
+            duration: Math.round(route.duration / 60),
+            distance: Math.round(route.distance / 100) / 10,
+            geojson: {
+              type: 'FeatureCollection',
+              features: [{ type: 'Feature', properties: {}, geometry: route.geometry }],
+            },
+            steps: (route.legs ?? []).flatMap((leg: any) => leg.steps ?? []).map((step: any) => ({
+              instruction: routeInstruction(step),
+              distance: Math.round(step.distance),
+            })),
+            trafficDelayMinutes: trafficDelaySeconds > 0 ? Math.round(trafficDelaySeconds / 60) : undefined,
+            trafficLevel,
+            trafficZones: [],
+          };
+        }
+      }
+    } catch { /* use OpenStreetMap fallback */ }
+  }
+
   const server = routingServers[mode];
   if (!server) return null;
   try {
@@ -153,6 +223,8 @@ async function calcRoute(
           instruction: routeInstruction(step),
           distance: Math.round(step.distance),
         })),
+        trafficLevel: 'unknown',
+        trafficZones: [],
       };
     }
   } catch { /* ignore */ }
@@ -199,6 +271,38 @@ const MAP_STYLES = [
   { id: 'night', label: 'Nuit', icon: Moon, color: '#111827' },
 ] as const;
 
+const DEFAULT_NAVIGATION_DISPLAY = {
+  enabledTransportModes: ['car', 'pedestrian', 'bike', 'transit', 'scooter', 'taxi'],
+  showSearchBar: true,
+  showHomeShortcut: true,
+  showWorkShortcut: true,
+  showFriendsShortcut: true,
+  showParkingShortcut: true,
+  nearbyCategories: ['gasStation', 'restaurant', 'pharmacy', 'atm', 'supermarket', 'cafeLabel'],
+};
+
+function recordTopSearch(label: string) {
+  try {
+    const previous = JSON.parse(localStorage.getItem('anakabo_top_searches') ?? '[]') as Array<{
+      label: string;
+      count: number;
+      lastUsed: string;
+    }>;
+    const existing = previous.find(item => item.label === label);
+    const next = [
+      {
+        label,
+        count: (existing?.count ?? 0) + 1,
+        lastUsed: new Date().toISOString(),
+      },
+      ...previous.filter(item => item.label !== label),
+    ]
+      .sort((a, b) => b.count - a.count || b.lastUsed.localeCompare(a.lastUsed))
+      .slice(0, 20);
+    localStorage.setItem('anakabo_top_searches', JSON.stringify(next));
+  } catch { /* ignore unavailable storage */ }
+}
+
 interface WazeMapScreenProps {
   onOpenMetrics: () => void;
   onOpenPreferences: () => void;
@@ -209,7 +313,7 @@ interface WazeMapScreenProps {
 export function WazeMapScreen({ onOpenMetrics, onOpenPreferences, onOpenSettings, onLogout }: WazeMapScreenProps) {
   const { isVoiceEnabled, speak, language, t } = useLanguage();
   const { selectedCountry, mapCenter } = useCountry();
-  const { user } = useAuth();
+  const { user, saveRouteToHistory, saveFavorite } = useAuth();
 
   const suggestTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const recognitionRef = useRef<any>(null);
@@ -246,6 +350,14 @@ export function WazeMapScreen({ onOpenMetrics, onOpenPreferences, onOpenSettings
   const [mapStyle, setMapStyle] = useState<'standard' | 'simple' | 'nature' | 'satellite' | 'night'>('standard');
   const [showTripPlanning, setShowTripPlanning] = useState(false);
   const [speedLimit, setSpeedLimit] = useState<number | null>(null);
+  const [displaySettings] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('anakabo-settings') ?? '{}');
+      return { ...DEFAULT_NAVIGATION_DISPLAY, ...saved };
+    } catch {
+      return DEFAULT_NAVIGATION_DISPLAY;
+    }
+  });
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -269,6 +381,18 @@ export function WazeMapScreen({ onOpenMetrics, onOpenPreferences, onOpenSettings
   }, []);
 
   useEffect(() => {
+    try {
+      const pending = JSON.parse(localStorage.getItem('anakabo_pending_route') ?? 'null');
+      if (!pending?.destination) return;
+      setRouteOriginText(pending.origin ?? '');
+      setRouteDestinationText(pending.destination);
+      if (pending.mode && isRouteModeSupported(pending.mode)) setSelectedMode(pending.mode);
+      setShowRoutePlanner(true);
+      localStorage.removeItem('anakabo_pending_route');
+    } catch { /* ignore invalid pending route */ }
+  }, []);
+
+  useEffect(() => {
     if (suggestTimer.current) clearTimeout(suggestTimer.current);
     if (searchText.length < 3) { setSuggestions([]); return; }
     suggestTimer.current = setTimeout(async () => {
@@ -286,6 +410,7 @@ export function WazeMapScreen({ onOpenMetrics, onOpenPreferences, onOpenSettings
     try {
       const result = await geocode(query, proximity[1], proximity[0], language);
       if (result) {
+        recordTopSearch(result.label);
         setDestCoords(result.coords);
         setDestLabel(result.label);
         setSearchText(result.label);
@@ -405,6 +530,28 @@ export function WazeMapScreen({ onOpenMetrics, onOpenPreferences, onOpenSettings
     setShowSmartSuggestions(false); setSmartResults([]);
   }, []);
 
+  const startNavigation = useCallback(async () => {
+    if (!routeInfo || !destLabel) return;
+    await saveRouteToHistory({
+      origin: routeOriginText.trim() || 'Position actuelle',
+      destination: destLabel,
+      mode: selectedMode,
+      duration: routeInfo.duration,
+      distance: routeInfo.distance,
+      country: selectedCountry?.code,
+      language,
+      startedAt: new Date().toISOString(),
+      trafficDelayMinutes: routeInfo.trafficDelayMinutes,
+      trafficLevel: routeInfo.trafficLevel,
+      trafficZones: routeInfo.trafficZones,
+    });
+    setNavigating(true);
+    speak(speakText(language, 'routeOverviewVoice', { dest: destLabel, dur: routeInfo.duration }));
+  }, [
+    routeInfo, destLabel, routeOriginText, selectedMode, selectedCountry?.code,
+    language, saveRouteToHistory, speak,
+  ]);
+
   const handleQuickAction = useCallback((address: string | undefined, label: string) => {
     if (!address) { showToast(t('addressNotConfigured')); return; }
     doSearch(address);
@@ -442,6 +589,16 @@ export function WazeMapScreen({ onOpenMetrics, onOpenPreferences, onOpenSettings
     setLoadingSmarts(false);
   }, [proximity]);
 
+  const favoritePlace = useCallback(async (place: { label: string; coords: [number, number]; category: string }) => {
+    await saveFavorite({
+      kind: 'place',
+      label: place.label,
+      category: place.category,
+      coords: place.coords,
+    });
+    showToast('Lieu ajouté aux favoris');
+  }, [saveFavorite]);
+
   const toggleExtraMode = (mode: typeof EXTRA_MODES[0]) => {
     setExtraModes(prev =>
       prev.find(m => m.id === mode.id)
@@ -450,7 +607,8 @@ export function WazeMapScreen({ onOpenMetrics, onOpenPreferences, onOpenSettings
     );
   };
 
-  const allModes = [...BASE_MODES, ...extraModes];
+  const allModes = [...BASE_MODES, ...extraModes]
+    .filter(mode => displaySettings.enabledTransportModes.includes(mode.id));
 
   const btn = (style = {}) => ({
     background: 'white', border: 'none', borderRadius: '50%',
@@ -693,7 +851,7 @@ export function WazeMapScreen({ onOpenMetrics, onOpenPreferences, onOpenSettings
               </div>
             )}
             <button
-              onClick={() => { setNavigating(true); speak(speakText(language, 'routeOverviewVoice', { dest: destLabel, dur: routeInfo.duration })); }}
+              onClick={() => void startNavigation()}
               style={{ width: '100%', background: '#2563EB', color: 'white', border: 'none', borderRadius: 14, padding: '14px 0', fontWeight: 700, fontSize: 16, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}
             >
               <Navigation size={20} /> {t('viewRouteOverview')}
@@ -723,34 +881,47 @@ export function WazeMapScreen({ onOpenMetrics, onOpenPreferences, onOpenSettings
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                 {smartResults.map((r, i) => (
-                  <button
-                    key={i}
-                    onMouseDown={() => {
-                      setDestCoords(r.coords);
-                      setDestLabel(r.label);
-                      setSearchText(r.label);
-                      setShowSmartSuggestions(false);
-                      if (!isRouteModeSupported(selectedMode)) {
-                        setRouteInfo(null);
-                        showToast(t('routeProviderRequired'));
-                        return;
-                      }
-                      calcRoute(proximity, r.coords, selectedMode).then(route => {
-                        if (route) {
-                          setRouteInfo(route);
-                          speak(speakText(language, 'routeFoundShort', { dur: route.duration }));
+                  <div key={i} style={{ display: 'flex', alignItems: 'stretch', background: '#F8FAFF', borderRadius: 12, overflow: 'hidden' }}>
+                    <button
+                      onMouseDown={() => {
+                        setDestCoords(r.coords);
+                        setDestLabel(r.label);
+                        setSearchText(r.label);
+                        recordTopSearch(r.label);
+                        setShowSmartSuggestions(false);
+                        if (!isRouteModeSupported(selectedMode)) {
+                          setRouteInfo(null);
+                          showToast(t('routeProviderRequired'));
+                          return;
                         }
-                      });
-                    }}
-                    style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', background: '#F8FAFF', border: 'none', borderRadius: 12, cursor: 'pointer', textAlign: 'left' }}
-                  >
-                    <MapPin size={14} color="#2563EB" style={{ flexShrink: 0 }} />
-                    <div style={{ flex: 1, overflow: 'hidden' }}>
-                      <div style={{ fontSize: 13, fontWeight: 600, color: '#111', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.label}</div>
-                      <div style={{ fontSize: 11, color: '#888' }}>{r.category}</div>
-                    </div>
-                    <ChevronRight size={14} color="#ccc" />
-                  </button>
+                        calcRoute(originCoords, r.coords, selectedMode).then(route => {
+                          if (route) {
+                            setRouteInfo(route);
+                            speak(speakText(language, 'routeFoundShort', { dur: route.duration }));
+                          }
+                        });
+                      }}
+                      style={{ flex: 1, display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', background: 'none', border: 'none', cursor: 'pointer', textAlign: 'left', minWidth: 0 }}
+                    >
+                      <MapPin size={14} color="#2563EB" style={{ flexShrink: 0 }} />
+                      <div style={{ flex: 1, overflow: 'hidden' }}>
+                        <div style={{ fontSize: 13, fontWeight: 600, color: '#111', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.label}</div>
+                        <div style={{ fontSize: 11, color: '#888' }}>{r.category}</div>
+                      </div>
+                      <ChevronRight size={14} color="#ccc" />
+                    </button>
+                    <button
+                      title="Ajouter aux favoris"
+                      onMouseDown={event => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        void favoritePlace(r);
+                      }}
+                      style={{ width: 44, border: 'none', borderLeft: '1px solid #E2E8F0', background: '#FFFBEB', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                    >
+                      <Star size={17} color="#D97706" />
+                    </button>
+                  </div>
                 ))}
               </div>
             )}
@@ -808,7 +979,8 @@ export function WazeMapScreen({ onOpenMetrics, onOpenPreferences, onOpenSettings
         </div>
 
         {/* Search */}
-        <div style={{ background: 'white', borderRadius: 18, boxShadow: '0 4px 24px rgba(0,0,0,0.14)', overflow: 'hidden' }}>
+        {displaySettings.showSearchBar && (
+          <div style={{ background: 'white', borderRadius: 18, boxShadow: '0 4px 24px rgba(0,0,0,0.14)', overflow: 'hidden' }}>
           {/* Suggestions */}
           {searchFocused && suggestions.length > 0 && (
             <div style={{ borderBottom: '1px solid #f0f0f0', maxHeight: 180, overflowY: 'auto' }}>
@@ -851,12 +1023,12 @@ export function WazeMapScreen({ onOpenMetrics, onOpenPreferences, onOpenSettings
             <>
               <div style={{ borderTop: '1px solid #f0f0f0', display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr' }}>
                 {[
-                  { icon: Home, label: t('home'), action: () => handleQuickAction(user?.preferences?.homeAddress, t('home')), color: '#2563EB' },
-                  { icon: Briefcase, label: t('work'), action: () => handleQuickAction(user?.preferences?.workAddress, t('work')), color: '#7C3AED' },
-                  { icon: Users, label: t('friends'), action: () => setMenuOpen(true), color: '#059669' },
-                  { icon: ParkingCircle, label: t('parkingLabel'), action: () => doSearch('parking'), color: '#D97706' },
-                ].map((a, i) => (
-                  <button key={i} onClick={a.action} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, padding: '12px 4px', background: 'none', border: 'none', borderRight: i < 3 ? '1px solid #f0f0f0' : 'none', cursor: 'pointer' }}>
+                  { enabled: displaySettings.showHomeShortcut, icon: Home, label: t('home'), action: () => handleQuickAction(user?.preferences?.homeAddress, t('home')), color: '#2563EB' },
+                  { enabled: displaySettings.showWorkShortcut, icon: Briefcase, label: t('work'), action: () => handleQuickAction(user?.preferences?.workAddress, t('work')), color: '#7C3AED' },
+                  { enabled: displaySettings.showFriendsShortcut, icon: Users, label: t('friends'), action: () => setMenuOpen(true), color: '#059669' },
+                  { enabled: displaySettings.showParkingShortcut, icon: ParkingCircle, label: t('parkingLabel'), action: () => handleSmartSuggestion('parking', t('parkingLabel')), color: '#D97706' },
+                ].filter(item => item.enabled).map((a, i, items) => (
+                  <button key={i} onClick={a.action} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, padding: '12px 4px', background: 'none', border: 'none', borderRight: i < items.length - 1 ? '1px solid #f0f0f0' : 'none', cursor: 'pointer' }}>
                     <a.icon size={20} color={a.color} />
                     <span style={{ fontSize: 11, color: '#555', fontWeight: 500 }}>{a.label}</span>
                   </button>
@@ -867,7 +1039,7 @@ export function WazeMapScreen({ onOpenMetrics, onOpenPreferences, onOpenSettings
                 <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0, fontSize: 11, color: '#F59E0B', fontWeight: 700 }}>
                   <Lightbulb size={12} /> {t('nearbySuggestions')} :
                 </div>
-                {SMART_SUGGESTIONS.map((s, i) => (
+                {SMART_SUGGESTIONS.filter(s => displaySettings.nearbyCategories.includes(s.key)).map((s, i) => (
                   <button
                     key={i}
                     onClick={() => handleSmartSuggestion(s.query, t(s.key))}
@@ -880,7 +1052,8 @@ export function WazeMapScreen({ onOpenMetrics, onOpenPreferences, onOpenSettings
               </div>
             </>
           )}
-        </div>
+          </div>
+        )}
       </div>
 
       {/* Close panels overlay */}

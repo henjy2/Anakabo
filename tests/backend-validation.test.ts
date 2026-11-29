@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  cleanFavorite,
   cleanPreferences,
   cleanRoute,
 } from '../supabase/functions/server/validation.ts';
@@ -35,6 +36,9 @@ test('cleanRoute normalizes a valid route', () => {
       mode: 'car',
       duration: 58,
       distance: 71.2,
+      startedAt: '2026-11-24T08:15:00.000Z',
+      trafficLevel: 'unknown',
+      trafficZones: [],
       sessionId: 'must-not-be-stored',
     }),
     {
@@ -43,6 +47,9 @@ test('cleanRoute normalizes a valid route', () => {
       mode: 'car',
       duration: 58,
       distance: 71.2,
+      startedAt: '2026-11-24T08:15:00.000Z',
+      trafficLevel: 'unknown',
+      trafficZones: [],
     },
   );
 });
@@ -52,4 +59,24 @@ test('cleanRoute rejects invalid and non-finite route values', () => {
   assert.equal(cleanRoute({ origin: 'A', destination: 'B', mode: 'warp' }), null);
   assert.equal(cleanRoute({ origin: 'A', destination: 'B', mode: 'car', distance: Number.NaN }), null);
   assert.equal(cleanRoute({ origin: 'A', destination: 'B', mode: 'car', duration: -1 }), null);
+});
+
+test('cleanFavorite accepts places and validated routes', () => {
+  assert.deepEqual(
+    cleanFavorite({
+      kind: 'place',
+      label: 'Parking République',
+      category: 'Parking',
+      coords: [2.36, 48.86],
+      ignored: true,
+    }),
+    {
+      kind: 'place',
+      label: 'Parking République',
+      category: 'Parking',
+      coords: [2.36, 48.86],
+    },
+  );
+  assert.equal(cleanFavorite({ kind: 'route', label: 'Maison', category: 'Trajet' }), null);
+  assert.equal(cleanFavorite({ kind: 'place', label: '', category: 'Parking' }), null);
 });
